@@ -284,11 +284,12 @@ else:
     df = st.session_state["kaggle_adapted_df"]
 
 # ── Matplotlib / Seaborn theme ────────────────────────────────────────────────
+sns.set_theme(style="darkgrid", palette=PALETTE)
 plt.rcParams.update({
     "figure.facecolor":  "#020617",
     "axes.facecolor":    "#00f0ff05",
     "axes.edgecolor":    "#00f0ff4c",
-    "axes.labelcolor":   "#00F0FF",
+    "axes.labelcolor":   "#FFFFFF",
     "axes.titlecolor":   "#FFFFFF",
     "axes.titlesize":    12,
     "axes.labelsize":    10,
@@ -296,15 +297,14 @@ plt.rcParams.update({
     "grid.color":        "#00f0ff1a",
     "grid.linewidth":    1,
     "grid.linestyle":    "--",
-    "xtick.color":       "#64748b",
-    "ytick.color":       "#64748b",
+    "xtick.color":       "#FFFFFF",
+    "ytick.color":       "#FFFFFF",
     "text.color":        "#e2e8f0",
     "legend.facecolor":  "#020617",
     "legend.edgecolor":  "#00f0ff4c",
     "legend.labelcolor": "#e2e8f0",
     "font.family":       "monospace",
 })
-sns.set_theme(style="darkgrid", palette=PALETTE)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  SIDEBAR
@@ -327,67 +327,113 @@ with st.sidebar:
         st.markdown("<div style='background:#1e3a5f; padding:10px; border-radius:10px; margin-bottom:15px; font-size:0.85rem;'>Enter a Kaggle dataset slug (e.g. <code>chicago/chicago-crime</code>).</div>", unsafe_allow_html=True)
         kaggle_slug = st.text_input("Kaggle Dataset Slug", placeholder="username/dataset-name")
         if st.button("⬇️ Download Kaggle Data"):
-            with st.spinner("Downloading from Kaggle..."):
+            with st.spinner("Downloading and auto-processing..."):
                 try:
                     kaggle.api.dataset_download_files(kaggle_slug, path="data/kaggle", unzip=True)
                     csvs = [f for f in os.listdir("data/kaggle") if f.endswith(".csv")]
                     if csvs:
                         csvs.sort(key=lambda x: os.path.getsize(os.path.join("data/kaggle", x)), reverse=True)
-                        st.session_state["kaggle_csv_path"] = os.path.join("data/kaggle", csvs[0])
-                        st.success(f"Downloaded: {csvs[0]}")
+                        csv_path = os.path.join("data/kaggle", csvs[0])
+                        st.session_state["kaggle_csv_path"] = csv_path
+                        
+                        # --- AUTO MAP DATA ---
+                        full_k_df = pd.read_csv(csv_path, nrows=5000, on_bad_lines="skip", low_memory=False)
+                        cols_lower = [str(c).lower() for c in full_k_df.columns]
+                        
+                        # Guess Crime Type
+                        c_type = full_k_df.columns[0]
+                        for c, c_l in zip(full_k_df.columns, cols_lower):
+                            if any(x in c_l for x in ['primary type', 'crm cd desc', 'ofns_desc', 'offense', 'crime', 'description', 'type', 'category', 'group']):
+                                c_type = c
+                                break
+                                
+                        # Guess City
+                        c_city = None
+                        for c, c_l in zip(full_k_df.columns, cols_lower):
+                            if any(x in c_l for x in ['city', 'boro', 'area', 'district', 'region', 'state', 'location']):
+                                c_city = c
+                                break
+                                
+                        # Guess Lat
+                        c_lat = None
+                        for c, c_l in zip(full_k_df.columns, cols_lower):
+                            if 'lat' in c_l or 'y_coor' in c_l or c_l == 'y':
+                                c_lat = c
+                                break
+                                
+                        # Guess Lon
+                        c_lon = None
+                        for c, c_l in zip(full_k_df.columns, cols_lower):
+                            if 'lon' in c_l or 'lng' in c_l or 'x_coor' in c_l or c_l == 'x':
+                                c_lon = c
+                                break
+
+                        adapted_df = pd.DataFrame()
+                        adapted_df["Crime_Type"] = full_k_df[c_type].fillna("Unknown").astype(str)
+                        
+                        if c_city:
+                            adapted_df["City"] = full_k_df[c_city].astype(str).fillna("Unknown")
+                        else:
+                            adapted_df["City"] = "Unknown"
+                            
+                        if c_lat and c_lon:
+                            adapted_df["Latitude"] = pd.to_numeric(full_k_df[c_lat], errors="coerce").fillna(20.5937)
+                            adapted_df["Longitude"] = pd.to_numeric(full_k_df[c_lon], errors="coerce").fillna(78.9629)
+                        else:
+                            adapted_df["Latitude"] = 20.5937 + np.random.normal(0, 1, len(adapted_df))
+                            adapted_df["Longitude"] = 78.9629 + np.random.normal(0, 1, len(adapted_df))
+                            
+                        # Try to map actual Year
+                        c_year = None
+                        for c, c_l in zip(full_k_df.columns, cols_lower):
+                            if 'year' in c_l:
+                                c_year = c
+                                break
+                        
+                        if c_year:
+                            adapted_df["Year"] = full_k_df[c_year].fillna(2024).astype(int)
+                        else:
+                            adapted_df["Year"] = 2024
+                            
+                        # Try to map actual Cases
+                        c_cases = None
+                        for c, c_l in zip(full_k_df.columns, cols_lower):
+                            if any(x in c_l for x in ['cases_reported', 'total', 'count', 'cases', 'incidents']):
+                                c_cases = c
+                                break
+                                
+                        if c_cases:
+                            adapted_df["Monthly_Cases"] = pd.to_numeric(full_k_df[c_cases], errors="coerce").fillna(1)
+                        else:
+                            adapted_df["Monthly_Cases"] = 1
+                            
+                        # Try to map Arrested / Convicted
+                        c_arrested = None
+                        for c, c_l in zip(full_k_df.columns, cols_lower):
+                            if any(x in c_l for x in ['arrest', 'convict', 'charge']):
+                                c_arrested = c
+                                break
+                                
+                        if c_arrested:
+                            adapted_df["Arrested"] = pd.to_numeric(full_k_df[c_arrested], errors="coerce").fillna(0)
+                        else:
+                            adapted_df["Arrested"] = 0
+                            
+                        # Simulate missing Fields smoothly
+                        adapted_df["Month"] = "Jan"
+                        month_order = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+                        adapted_df["Month"] = pd.Categorical(adapted_df["Month"], categories=month_order, ordered=True)
+                        adapted_df["Severity"] = np.random.choice(["Low", "Medium", "High", "Critical"], len(adapted_df))
+                        adapted_df["Financial_Loss"] = np.random.randint(0, 50000, len(adapted_df))
+                        adapted_df["Solved"] = "No"
+                        
+                        st.session_state["kaggle_adapted_df"] = adapted_df
+                        st.success(f"Successfully auto-mapped dataset: {csvs[0]}")
+                        st.rerun()
                     else:
                         st.error("No CSV found in the downloaded dataset.")
                 except Exception as e:
                     st.error(f"Download Error: {e}")
-        
-        if "kaggle_csv_path" in st.session_state:
-            try:
-                raw_k_df = pd.read_csv(st.session_state["kaggle_csv_path"], nrows=1000) # Preview to map
-                with st.expander("🛠️ Map Columns to Dashboard", expanded=True):
-                    st.caption("Match your Kaggle dataset columns to the app's requirements:")
-                    k_cols = ["-- None --"] + list(raw_k_df.columns)
-                    
-                    c_type = st.selectbox("Crime Type Field *", list(raw_k_df.columns), index=0)
-                    c_city = st.selectbox("City/Location Field", k_cols, index=0)
-                    c_lat = st.selectbox("Latitude Field", k_cols, index=0)
-                    c_lon = st.selectbox("Longitude Field", k_cols, index=0)
-                    
-                    if st.button("🚀 Apply Kaggle Data"):
-                        with st.spinner("Adapting data structure..."):
-                            full_k_df = pd.read_csv(st.session_state["kaggle_csv_path"])
-                            
-                            # Adapt schema securely to not break the app
-                            adapted_df = pd.DataFrame()
-                            adapted_df["Crime_Type"] = full_k_df[c_type].fillna("Unknown").astype(str)
-                            
-                            adapted_df["City"] = full_k_df[c_city].astype(str).fillna("Unknown") if c_city != "-- None --" else "Unknown"
-                            
-                            # Safely cast lat/lon
-                            if c_lat != "-- None --" and c_lon != "-- None --":
-                                adapted_df["Latitude"] = pd.to_numeric(full_k_df[c_lat], errors="coerce").fillna(20.5937)
-                                adapted_df["Longitude"] = pd.to_numeric(full_k_df[c_lon], errors="coerce").fillna(78.9629)
-                            else:
-                                adapted_df["Latitude"] = 20.5937 + np.random.normal(0, 1, len(adapted_df))
-                                adapted_df["Longitude"] = 78.9629 + np.random.normal(0, 1, len(adapted_df))
-                                
-                            # Provide simulated values for required plotting fields
-                            adapted_df["Year"] = 2024
-                            adapted_df["Month"] = "Jan"
-                            month_order = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
-                            adapted_df["Month"] = pd.Categorical(adapted_df["Month"], categories=month_order, ordered=True)
-                            
-                            adapted_df["Monthly_Cases"] = 1
-                            adapted_df["Arrested"] = 0
-                            adapted_df["Severity"] = np.random.choice(["Low", "Medium", "High", "Critical"], len(adapted_df))
-                            adapted_df["Financial_Loss"] = np.random.randint(0, 50000, len(adapted_df))
-                            adapted_df["Solved"] = "No"
-                            
-                            st.session_state["kaggle_adapted_df"] = adapted_df
-                            st.success("Data Adapted! App updated.")
-                            st.rerun()
-                            
-            except Exception as e:
-                st.error(f"Error reading CSV: {e}")
                 
         if st.button("♻️ Reset to Formatted Synthetic Data"):
             if "kaggle_adapted_df" in st.session_state:
@@ -450,7 +496,7 @@ if selected_years:
 # ═══════════════════════════════════════════════════════════════════════════════
 st.markdown("""
 <div class='hero-banner'>
-  <div class='hero-title'>📡 TACTICAL INTELLIGENCE COMMAND</div>
+  <div class='hero-title'>📡 CRIME DATA ANALYSIS AND PATTERN DETECTION</div>
   <div class='hero-subtitle'>
     // CRIME SPREAD ANALYSIS · REAL-TIME HOTSPOT DETECTION · NETWORK VULNERABILITY AUDIT
   </div>
@@ -492,6 +538,8 @@ def new_fig(w=12, h=6):
     return fig, ax
 
 def render_chart(fig):
+    for ax in fig.axes:
+        plt.setp(ax.get_xticklabels(), rotation=45, ha='right', rotation_mode='anchor')
     st.markdown("<div class='chart-box'>", unsafe_allow_html=True)
     st.pyplot(fig, use_container_width=True)
     st.markdown("</div>", unsafe_allow_html=True)
